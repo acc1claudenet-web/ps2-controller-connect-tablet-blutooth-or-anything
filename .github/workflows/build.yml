@@ -1,0 +1,209 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Tulis proyek
+        run: |
+          mkdir -p app/src/main/java/com/pad/tes
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/icon.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+              <path android:fillColor="#1B1F3B" android:pathData="M10,0 H38 Q48,0 48,10 V38 Q48,48 38,48 H10 Q0,48 0,38 V10 Q0,0 10,0 Z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M14,17 H34 C40,17 43,35 39,37 C35,39 32,31 29,31 H19 C16,31 13,39 9,37 C5,35 8,17 14,17 Z" />
+              <path android:fillColor="#1B1F3B" android:pathData="M14,21 h3 v3 h3 v3 h-3 v3 h-3 v-3 h-3 v-3 h3 Z" />
+              <path android:fillColor="#4F7CFF" android:pathData="M30,25 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0 M34,21 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+          </vector>
+          EOF
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.0' }
+          android {
+              namespace 'com.pad.tes'
+              compileSdk 34
+              defaultConfig { applicationId 'com.pad.tes'; minSdk 28; targetSdk 33; versionCode 1; versionName '0.1' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.BLUETOOTH" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+              <application android:label="Controller PS2 by Shioo" android:icon="@drawable/icon">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/pad/tes/MainActivity.java <<'EOF'
+          package com.pad.tes;
+
+          import android.app.*;
+          import android.bluetooth.*;
+          import android.content.*;
+          import android.content.pm.PackageManager;
+          import android.graphics.Color;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+              BluetoothAdapter adapter;
+              BluetoothHidDevice hid;
+              BluetoothDevice host;
+              TextView status;
+              int buttons = 0, up, down, left, right;
+
+              static final int[] DESC = {
+                  0x05,0x01, 0x09,0x05, 0xA1,0x01,
+                  0x05,0x09, 0x19,0x01, 0x29,0x10, 0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x10, 0x81,0x02,
+                  0x05,0x01, 0x09,0x39, 0x15,0x00, 0x25,0x07, 0x35,0x00, 0x46,0x3B,0x01, 0x65,0x14,
+                  0x75,0x04, 0x95,0x01, 0x81,0x42,
+                  0x65,0x00, 0x75,0x04, 0x95,0x01, 0x81,0x03,
+                  0xC0 };
+
+              public void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  buildUi();
+                  if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission("android.permission.BLUETOOTH_CONNECT") != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_ADVERTISE"}, 1);
+                  } else startHid();
+              }
+
+              public void onRequestPermissionsResult(int c, String[] p, int[] r) {
+                  if (r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) startHid();
+                  else status.setText("Izin Bluetooth ditolak");
+              }
+
+              void startHid() {
+                  adapter = BluetoothAdapter.getDefaultAdapter();
+                  if (adapter == null || !adapter.isEnabled()) { status.setText("Nyalakan Bluetooth, lalu buka ulang aplikasi"); return; }
+                  boolean ok = adapter.getProfileProxy(this, new BluetoothProfile.ServiceListener() {
+                      public void onServiceConnected(int profile, BluetoothProfile proxy) {
+                          hid = (BluetoothHidDevice) proxy;
+                          register();
+                      }
+                      public void onServiceDisconnected(int profile) { hid = null; }
+                  }, BluetoothProfile.HID_DEVICE);
+                  if (!ok) status.setText("HP ini tidak mendukung mode gamepad");
+              }
+
+              void register() {
+                  byte[] d = new byte[DESC.length];
+                  for (int i = 0; i < d.length; i++) d[i] = (byte) DESC[i];
+                  BluetoothHidDeviceAppSdpSettings sdp = new BluetoothHidDeviceAppSdpSettings(
+                      "Controller PS2 by Shioo", "Gamepad", "Shioo", BluetoothHidDevice.SUBCLASS2_GAMEPAD, d);
+                  hid.registerApp(sdp, null, null, getMainExecutor(), new BluetoothHidDevice.Callback() {
+                      public void onAppStatusChanged(BluetoothDevice dev, boolean registered) {
+                          status.setText(registered ? "Siap. Tekan PILIH TABLET" : "Mode gamepad gagal aktif");
+                      }
+                      public void onConnectionStateChanged(BluetoothDevice dev, int state) {
+                          if (state == BluetoothProfile.STATE_CONNECTED) { host = dev; status.setText("Tersambung ke " + dev.getName()); }
+                          else if (state == BluetoothProfile.STATE_CONNECTING) status.setText("Menyambungkan...");
+                          else if (state == BluetoothProfile.STATE_DISCONNECTED) { host = null; status.setText("Terputus"); }
+                      }
+                  });
+              }
+
+              void pick() {
+                  if (hid == null) return;
+                  final List<BluetoothDevice> list = new ArrayList<>(adapter.getBondedDevices());
+                  String[] names = new String[list.size()];
+                  for (int i = 0; i < names.length; i++) names[i] = list.get(i).getName();
+                  new AlertDialog.Builder(this).setTitle("Pilih tablet (yang sudah dipairing)")
+                      .setItems(names, (dlg, i) -> hid.connect(list.get(i))).show();
+              }
+
+              void send() {
+                  if (hid == null || host == null) return;
+                  int x = right - left, y = down - up;
+                  int[][] hats = {{7,0,1},{6,8,2},{5,4,3}};
+                  hid.sendReport(host, 0, new byte[]{(byte) buttons, (byte) (buttons >> 8), (byte) hats[y + 1][x + 1]});
+              }
+
+              void press(int code, boolean on) {
+                  int v = on ? 1 : 0;
+                  if (code == -1) up = v;
+                  else if (code == -2) down = v;
+                  else if (code == -3) left = v;
+                  else if (code == -4) right = v;
+                  else if (on) buttons |= 1 << (code - 1);
+                  else buttons &= ~(1 << (code - 1));
+                  send();
+              }
+
+              Button make(FrameLayout root, String label, float x, float y) {
+                  Button btn = new Button(this);
+                  btn.setText(label);
+                  btn.setAllCaps(false);
+                  btn.setTextSize(18);
+                  btn.setTextColor(Color.WHITE);
+                  btn.setBackgroundColor(Color.rgb(45, 50, 70));
+                  int w = getResources().getDisplayMetrics().widthPixels;
+                  int h = getResources().getDisplayMetrics().heightPixels;
+                  int longSide = Math.max(w, h), shortSide = Math.min(w, h);
+                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(longSide / 10, shortSide / 6);
+                  p.leftMargin = (int) (x * longSide);
+                  p.topMargin = (int) (y * shortSide);
+                  root.addView(btn, p);
+                  return btn;
+              }
+
+              void pad(FrameLayout root, String label, float x, float y, int code) {
+                  make(root, label, x, y).setOnTouchListener((v, e) -> {
+                      int a = e.getActionMasked();
+                      if (a == MotionEvent.ACTION_DOWN) { v.setAlpha(0.5f); press(code, true); }
+                      else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) { v.setAlpha(1f); press(code, false); }
+                      return true;
+                  });
+              }
+
+              void buildUi() {
+                  FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(Color.rgb(15, 17, 26));
+                  pad(root, "▲", .12f, .30f, -1); pad(root, "▼", .12f, .66f, -2);
+                  pad(root, "◀", .03f, .48f, -3); pad(root, "▶", .21f, .48f, -4);
+                  pad(root, "△", .73f, .30f, 5);  pad(root, "✕", .73f, .66f, 1);
+                  pad(root, "□", .64f, .48f, 4);  pad(root, "○", .82f, .48f, 2);
+                  pad(root, "L1", .03f, .04f, 7); pad(root, "R1", .82f, .04f, 8);
+                  pad(root, "SELECT", .34f, .66f, 11); pad(root, "START", .50f, .66f, 12);
+                  make(root, "Terlihat", .34f, .04f).setOnClickListener(v ->
+                      startActivity(new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)));
+                  make(root, "Pilih tablet", .50f, .04f).setOnClickListener(v -> pick());
+                  status = new TextView(this);
+                  status.setTextColor(Color.WHITE);
+                  status.setGravity(Gravity.CENTER);
+                  status.setText("Memulai...");
+                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+                  root.addView(status, p);
+                  setContentView(root);
+              }
+          }
+          EOF
+      - run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ControllerPS2-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
