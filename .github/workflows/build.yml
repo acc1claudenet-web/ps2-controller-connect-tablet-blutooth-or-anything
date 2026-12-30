@@ -43,7 +43,7 @@ jobs:
               <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
               <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
               <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
-              <application android:label="Controller PS2 by Shioo" android:icon="@drawable/icon">
+              <application android:label="Controller PS2 by Shioo" android:theme="@android:style/Theme.NoTitleBar.Fullscreen" android:icon="@drawable/icon">
                   <activity android:name=".MainActivity" android:exported="true"
                       android:screenOrientation="sensorLandscape"
                       android:configChanges="orientation|screenSize|keyboardHidden">
@@ -62,18 +62,18 @@ jobs:
           import android.bluetooth.*;
           import android.content.*;
           import android.content.pm.PackageManager;
-          import android.graphics.Color;
+          import android.graphics.*;
           import android.os.*;
           import android.view.*;
-          import android.widget.*;
           import java.util.*;
 
           public class MainActivity extends Activity {
               BluetoothAdapter adapter;
               BluetoothHidDevice hid;
               BluetoothDevice host;
-              TextView status;
-              int buttons = 0, up, down, left, right;
+              Pad pad;
+              String status = "Memulai...";
+              final Handler loop = new Handler(Looper.getMainLooper());
 
               static final int[] DESC = {
                   0x05,0x01, 0x09,0x05, 0xA1,0x01,
@@ -83,23 +83,45 @@ jobs:
                   0x65,0x00, 0x75,0x04, 0x95,0x01, 0x81,0x03,
                   0xC0 };
 
+              final Runnable beat = new Runnable() {
+                  public void run() { send(); loop.postDelayed(this, 15); }
+              };
+
               public void onCreate(Bundle b) {
                   super.onCreate(b);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                  buildUi();
-                  if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission("android.permission.BLUETOOTH_CONNECT") != PackageManager.PERMISSION_GRANTED) {
+                  if (Build.VERSION.SDK_INT >= 28)
+                      getWindow().getAttributes().layoutInDisplayCutoutMode = 1;
+                  pad = new Pad(this);
+                  setContentView(pad);
+                  if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission("android.permission.BLUETOOTH_CONNECT") != PackageManager.PERMISSION_GRANTED)
                       requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_ADVERTISE"}, 1);
-                  } else startHid();
+                  else startHid();
+              }
+
+              public void onWindowFocusChanged(boolean f) {
+                  super.onWindowFocusChanged(f);
+                  if (f) getWindow().getDecorView().setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
               }
 
               public void onRequestPermissionsResult(int c, String[] p, int[] r) {
                   if (r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) startHid();
-                  else status.setText("Izin Bluetooth ditolak");
+                  else say("Izin Bluetooth ditolak");
               }
+
+              protected void onDestroy() {
+                  loop.removeCallbacks(beat);
+                  if (hid != null) { hid.unregisterApp(); adapter.closeProfileProxy(BluetoothProfile.HID_DEVICE, hid); }
+                  super.onDestroy();
+              }
+
+              void say(String s) { status = s; pad.invalidate(); }
 
               void startHid() {
                   adapter = BluetoothAdapter.getDefaultAdapter();
-                  if (adapter == null || !adapter.isEnabled()) { status.setText("Nyalakan Bluetooth, lalu buka ulang aplikasi"); return; }
+                  if (adapter == null || !adapter.isEnabled()) { say("Nyalakan Bluetooth, lalu buka ulang aplikasi"); return; }
                   boolean ok = adapter.getProfileProxy(this, new BluetoothProfile.ServiceListener() {
                       public void onServiceConnected(int profile, BluetoothProfile proxy) {
                           hid = (BluetoothHidDevice) proxy;
@@ -107,7 +129,7 @@ jobs:
                       }
                       public void onServiceDisconnected(int profile) { hid = null; }
                   }, BluetoothProfile.HID_DEVICE);
-                  if (!ok) status.setText("HP ini tidak mendukung mode gamepad");
+                  if (!ok) say("HP ini tidak mendukung mode gamepad");
               }
 
               void register() {
@@ -115,14 +137,17 @@ jobs:
                   for (int i = 0; i < d.length; i++) d[i] = (byte) DESC[i];
                   BluetoothHidDeviceAppSdpSettings sdp = new BluetoothHidDeviceAppSdpSettings(
                       "Controller PS2 by Shioo", "Gamepad", "Shioo", BluetoothHidDevice.SUBCLASS2_GAMEPAD, d);
-                  hid.registerApp(sdp, null, null, getMainExecutor(), new BluetoothHidDevice.Callback() {
+                  BluetoothHidDeviceAppQosSettings qos = new BluetoothHidDeviceAppQosSettings(
+                      BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT, 800, 9, 0, 11250, BluetoothHidDeviceAppQosSettings.MAX);
+                  hid.registerApp(sdp, null, qos, getMainExecutor(), new BluetoothHidDevice.Callback() {
                       public void onAppStatusChanged(BluetoothDevice dev, boolean registered) {
-                          status.setText(registered ? "Siap. Tekan PILIH TABLET" : "Mode gamepad gagal aktif");
+                          say(registered ? "Siap. Tekan SAMBUNGKAN" : "Mode gamepad gagal aktif");
                       }
                       public void onConnectionStateChanged(BluetoothDevice dev, int state) {
-                          if (state == BluetoothProfile.STATE_CONNECTED) { host = dev; status.setText("Tersambung ke " + dev.getName()); }
-                          else if (state == BluetoothProfile.STATE_CONNECTING) status.setText("Menyambungkan...");
-                          else if (state == BluetoothProfile.STATE_DISCONNECTED) { host = null; status.setText("Terputus"); }
+                          loop.removeCallbacks(beat);
+                          if (state == BluetoothProfile.STATE_CONNECTED) { host = dev; say("Tersambung ke " + dev.getName()); loop.post(beat); }
+                          else if (state == BluetoothProfile.STATE_CONNECTING) say("Menyambungkan...");
+                          else { host = null; say("Terputus"); }
                       }
                   });
               }
@@ -132,73 +157,127 @@ jobs:
                   final List<BluetoothDevice> list = new ArrayList<>(adapter.getBondedDevices());
                   String[] names = new String[list.size()];
                   for (int i = 0; i < names.length; i++) names[i] = list.get(i).getName();
-                  new AlertDialog.Builder(this).setTitle("Pilih tablet (yang sudah dipairing)")
+                  new AlertDialog.Builder(this).setTitle("Pilih tablet (sudah dipairing)")
                       .setItems(names, (dlg, i) -> hid.connect(list.get(i))).show();
               }
 
               void send() {
                   if (hid == null || host == null) return;
-                  int x = right - left, y = down - up;
+                  int m = pad.mask;
+                  int x = ((m >> 19) & 1) - ((m >> 18) & 1), y = ((m >> 17) & 1) - ((m >> 16) & 1);
                   int[][] hats = {{7,0,1},{6,8,2},{5,4,3}};
-                  hid.sendReport(host, 0, new byte[]{(byte) buttons, (byte) (buttons >> 8), (byte) hats[y + 1][x + 1]});
+                  hid.sendReport(host, 0, new byte[]{(byte) m, (byte) (m >> 8), (byte) hats[y + 1][x + 1]});
               }
 
-              void press(int code, boolean on) {
-                  int v = on ? 1 : 0;
-                  if (code == -1) up = v;
-                  else if (code == -2) down = v;
-                  else if (code == -3) left = v;
-                  else if (code == -4) right = v;
-                  else if (on) buttons |= 1 << (code - 1);
-                  else buttons &= ~(1 << (code - 1));
-                  send();
+              class Key {
+                  String label; int bit, color; float dx, dy, dr, x, y, r;
+                  Key(String l, int b, float px, float py, float pr, int c) { label = l; bit = b; dx = x = px; dy = y = py; dr = r = pr; color = c; }
               }
 
-              Button make(FrameLayout root, String label, float x, float y) {
-                  Button btn = new Button(this);
-                  btn.setText(label);
-                  btn.setAllCaps(false);
-                  btn.setTextSize(18);
-                  btn.setTextColor(Color.WHITE);
-                  btn.setBackgroundColor(Color.rgb(45, 50, 70));
-                  int w = getResources().getDisplayMetrics().widthPixels;
-                  int h = getResources().getDisplayMetrics().heightPixels;
-                  int longSide = Math.max(w, h), shortSide = Math.min(w, h);
-                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(longSide / 10, shortSide / 6);
-                  p.leftMargin = (int) (x * longSide);
-                  p.topMargin = (int) (y * shortSide);
-                  root.addView(btn, p);
-                  return btn;
-              }
+              class Pad extends View {
+                  final List<Key> keys = new ArrayList<>();
+                  final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  final SharedPreferences save;
+                  final String[] menu = {"Terlihat", "Sambungkan", "Atur", "Kecil", "Besar", "Reset"};
+                  boolean edit;
+                  Key sel;
+                  int mask;
 
-              void pad(FrameLayout root, String label, float x, float y, int code) {
-                  make(root, label, x, y).setOnTouchListener((v, e) -> {
-                      int a = e.getActionMasked();
-                      if (a == MotionEvent.ACTION_DOWN) { v.setAlpha(0.5f); press(code, true); }
-                      else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) { v.setAlpha(1f); press(code, false); }
+                  Pad(Context c) {
+                      super(c);
+                      save = c.getSharedPreferences("layout", 0);
+                      int w = Color.WHITE;
+                      add("▲",16,.16f,.42f,.085f,w); add("▼",17,.16f,.78f,.085f,w);
+                      add("◀",18,.07f,.60f,.085f,w); add("▶",19,.25f,.60f,.085f,w);
+                      add("△",4,.84f,.40f,.095f,0xFF3DDC97); add("✕",0,.84f,.80f,.095f,0xFF6EA8FF);
+                      add("□",3,.75f,.60f,.095f,0xFFFF8AD8); add("○",1,.93f,.60f,.095f,0xFFFF6B6B);
+                      add("L2",8,.08f,.09f,.070f,w); add("L1",6,.08f,.24f,.070f,w);
+                      add("R2",9,.92f,.09f,.070f,w); add("R1",7,.92f,.24f,.070f,w);
+                      add("SELECT",10,.42f,.85f,.065f,w); add("START",11,.58f,.85f,.065f,w);
+                  }
+
+                  void add(String l, int bit, float x, float y, float r, int c) {
+                      Key k = new Key(l, bit, x, y, r, c);
+                      k.x = save.getFloat(l + "x", x); k.y = save.getFloat(l + "y", y); k.r = save.getFloat(l + "r", r);
+                      keys.add(k);
+                  }
+
+                  void text(Canvas c, String s, float x, float y, float size, int color) {
+                      p.setStyle(Paint.Style.FILL); p.setColor(color); p.setTextSize(size); p.setTextAlign(Paint.Align.CENTER);
+                      c.drawText(s, x, y - (p.ascent() + p.descent()) / 2, p);
+                  }
+
+                  protected void onDraw(Canvas c) {
+                      int W = getWidth(), H = getHeight();
+                      c.drawColor(0xFF0E1020);
+                      for (Key k : keys) {
+                          float x = k.x * W, y = k.y * H, r = k.r * H;
+                          boolean down = (mask & (1 << k.bit)) != 0 || (edit && k == sel);
+                          p.setStyle(Paint.Style.FILL); p.setColor(down ? 0xFF4F7CFF : 0xFF222744);
+                          c.drawCircle(x, y, r, p);
+                          p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(H * .007f); p.setColor(down ? Color.WHITE : 0xFF414875);
+                          c.drawCircle(x, y, r, p);
+                          text(c, k.label, x, y, k.label.length() > 2 ? r * .5f : r * .9f, k.color);
+                      }
+                      int n = edit ? 6 : 3;
+                      for (int i = 0; i < n; i++) {
+                          float x = W * (.24f + i * .104f);
+                          p.setStyle(Paint.Style.FILL); p.setColor(0xFF2B3160);
+                          c.drawRoundRect(x - W * .048f, H * .03f, x + W * .048f, H * .13f, 30, 30, p);
+                          text(c, i == 2 && edit ? "Simpan" : menu[i], x, H * .08f, H * .038f, Color.WHITE);
+                      }
+                      text(c, edit ? "Geser tombol. Pilih lalu tekan Besar/Kecil" : status, W * .5f, H * .2f, H * .038f, 0xFFAAB2E0);
+                  }
+
+                  Key at(float px, float py) {
+                      Key best = null; float score = 1.3f;
+                      for (Key k : keys) {
+                          float s = (float) Math.hypot(px - k.x * getWidth(), py - k.y * getHeight()) / (k.r * getHeight());
+                          if (s < score) { score = s; best = k; }
+                      }
+                      return best;
+                  }
+
+                  boolean menuTap(float x, float y) {
+                      if (y > getHeight() * .15f) return false;
+                      int i = Math.round((x / getWidth() - .24f) / .104f);
+                      if (i < 0 || i >= (edit ? 6 : 3) || Math.abs(x / getWidth() - (.24f + i * .104f)) > .05f) return false;
+                      if (i == 0) startActivity(new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE));
+                      else if (i == 1) pick();
+                      else if (i == 2) {
+                          edit = !edit; sel = null; mask = 0; send();
+                          if (!edit) {
+                              SharedPreferences.Editor e = save.edit();
+                              for (Key k : keys) e.putFloat(k.label + "x", k.x).putFloat(k.label + "y", k.y).putFloat(k.label + "r", k.r);
+                              e.apply();
+                          }
+                      } else if (i == 5) for (Key k : keys) { k.x = k.dx; k.y = k.dy; k.r = k.dr; }
+                      else if (sel != null) sel.r = Math.max(.04f, Math.min(.2f, sel.r * (i == 3 ? .9f : 1.1f)));
                       return true;
-                  });
-              }
+                  }
 
-              void buildUi() {
-                  FrameLayout root = new FrameLayout(this);
-                  root.setBackgroundColor(Color.rgb(15, 17, 26));
-                  pad(root, "▲", .12f, .30f, -1); pad(root, "▼", .12f, .66f, -2);
-                  pad(root, "◀", .03f, .48f, -3); pad(root, "▶", .21f, .48f, -4);
-                  pad(root, "△", .73f, .30f, 5);  pad(root, "✕", .73f, .66f, 1);
-                  pad(root, "□", .64f, .48f, 4);  pad(root, "○", .82f, .48f, 2);
-                  pad(root, "L1", .03f, .04f, 7); pad(root, "R1", .82f, .04f, 8);
-                  pad(root, "SELECT", .34f, .66f, 11); pad(root, "START", .50f, .66f, 12);
-                  make(root, "Terlihat", .34f, .04f).setOnClickListener(v ->
-                      startActivity(new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)));
-                  make(root, "Pilih tablet", .50f, .04f).setOnClickListener(v -> pick());
-                  status = new TextView(this);
-                  status.setTextColor(Color.WHITE);
-                  status.setGravity(Gravity.CENTER);
-                  status.setText("Memulai...");
-                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
-                  root.addView(status, p);
-                  setContentView(root);
+                  public boolean onTouchEvent(MotionEvent e) {
+                      int a = e.getActionMasked(), idx = e.getActionIndex();
+                      if (a == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e);
+                      if ((a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) && menuTap(e.getX(idx), e.getY(idx))) {
+                          invalidate(); return true;
+                      }
+                      if (edit) {
+                          if (a == MotionEvent.ACTION_DOWN) sel = at(e.getX(), e.getY());
+                          else if (a == MotionEvent.ACTION_MOVE && sel != null && e.getY() > getHeight() * .15f) {
+                              sel.x = e.getX() / getWidth(); sel.y = e.getY() / getHeight();
+                          }
+                          invalidate(); return true;
+                      }
+                      int m = 0;
+                      for (int i = 0; i < e.getPointerCount(); i++) {
+                          boolean lifted = a == MotionEvent.ACTION_CANCEL || ((a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP) && i == idx);
+                          Key k = lifted ? null : at(e.getX(i), e.getY(i));
+                          if (k != null) m |= 1 << k.bit;
+                      }
+                      if (m != mask) { mask = m; send(); invalidate(); }
+                      return true;
+                  }
               }
           }
           EOF
